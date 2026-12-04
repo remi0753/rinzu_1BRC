@@ -1,0 +1,300 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.map;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+
+let chunkSize = 65536;
+
+let temperatureWordBytes = 8;
+
+let maxStationBytes = 100;
+
+let maxRowBytes = 106;
+
+error InvalidRow {}
+
+class Statistics {
+    const name: String,
+    minimum: Int,
+    maximum: Int,
+    sum: Int,
+    count: Int
+}
+
+class Aggregation {
+    stations: Map<ByteArray, Statistics>,
+    const newline: ByteArray,
+    const separator: ByteArray
+}
+
+fn present<T>(value: Option<T>) throws(InvalidRow) -> T {
+    switch value {
+        case Option.Some(item): {
+            return item;
+        }
+        case Option.None: {
+            throw InvalidRow(message: "1BRC index out of bounds");
+        }
+    }
+}
+
+fn byteAt(data: ByteArray, index: Int) throws(InvalidRow) -> CUInt8 {
+    switch rinzu.bytes.get(data, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw InvalidRow(message: "1BRC byte index out of bounds");
+        }
+    }
+}
+
+fn consumeRows(table: Aggregation, data: ByteArray, eof: Bool) -> Int {
+    var rowStart = temperatureWordBytes;
+    let length = rinzu.bytes.length(data);
+    let newlineBytes = table.newline;
+    let separatorBytes = table.separator;
+    var stations = table.stations;
+    while rowStart < length {
+        var end = length;
+        switch rinzu.bytes.findAny(data, newlineBytes, rowStart) {
+            case Option.Some(newline): {
+                end = newline;
+            }
+            case Option.None: {
+                if !eof {
+                    return rowStart;
+                }
+            }
+        }
+        if end - rowStart > maxRowBytes {
+            throw InvalidRow(message: "row exceeds the 1BRC size limit");
+        }
+        // The checked word covers the suffix of even the shortest legal row.
+        var word = 0;
+        switch rinzu.bytes.readInt64LE(data, end - temperatureWordBytes) {
+            case Option.Some(bytes): {
+                word = bytes;
+            }
+            case Option.None: {
+                throw InvalidRow(message: "temperature index out of bounds");
+            }
+        }
+        // Divide by powers of 256 to read bytes from high to low.
+        let fraction = word / 0x0100000000000000;
+        let point = word / 0x01000000000000 % 256;
+        let ones = word / 0x010000000000 % 256;
+        if point != 46 || fraction < 48 || fraction > 57 || ones < 48 || ones > 57 {
+            throw InvalidRow(message: "expected a temperature with one decimal place");
+        }
+        var value = (ones - 48) * 10 + (fraction - 48);
+        // A temperature has three to five bytes. Its separator is therefore
+        // the fourth, fifth or sixth byte counted backward from the row end.
+        var separator = end - 4;
+        let fourth = word / 0x0100000000 % 256;
+        if fourth != 59 {
+            separator = separator - 1;
+            let fifth = word / 0x01000000 % 256;
+            if fourth == 45 && fifth == 59 {
+                value = -value;
+            }
+            else {
+                if fourth < 48 || fourth > 57 {
+                    throw InvalidRow(message: "invalid temperature");
+                }
+                value = value + (fourth - 48) * 100;
+                if fifth != 59 {
+                    if fifth != 45 || word / 0x010000 % 256 != 59 {
+                        throw InvalidRow(message: "invalid temperature separator");
+                    }
+                    separator = separator - 1;
+                    value = -value;
+                }
+            }
+        }
+        let size = separator - rowStart;
+        if size < 1 || size > maxStationBytes {
+            throw InvalidRow(message: "invalid station name");
+        }
+        switch rinzu.bytes.slice(data, rowStart, separator) {
+            case Option.Some(name): {
+                switch rinzu.map.get(stations, name) {
+                    case Option.Some(stats): {
+                        if value < stats.minimum {
+                            stats.minimum = value;
+                        }
+                        if value > stats.maximum {
+                            stats.maximum = value;
+                        }
+                        stats.sum = stats.sum + value;
+                        stats.count = stats.count + 1;
+                    }
+                    case Option.None: {
+                        // Existing keys passed this validation on insertion.
+                        if rinzu.bytes.containsAny(name, separatorBytes) {
+                            throw InvalidRow(message: "invalid station name");
+                        }
+                        let stats = Statistics(
+                            name: rinzu.string.decodeUtf8(name),
+                            minimum: value,
+                            maximum: value,
+                            sum: value,
+                            count: 1
+                        );
+                        stations = rinzu.map.insert(stations, name, stats);
+                        table.stations = stations;
+                    }
+                }
+            }
+            case Option.None: {
+                throw InvalidRow(message: "station name index out of bounds");
+            }
+        }
+        rowStart = end + 1;
+    }
+    return length;
+}
+
+async fn readMeasurements(path: String) -> Map<ByteArray, Statistics> {
+    let table = Aggregation(stations: {}, newline: rinzu.bytes.from(b"\n"), separator: rinzu.bytes.from(b";"));
+    let file = await rinzu.io.openRead(path);
+    try {
+        let padding = rinzu.bytes.from(b"\x00\x00\x00\x00\x00\x00\x00\x00");
+        var tail = padding;
+        while true {
+            let chunk = await rinzu.io.read(file, chunkSize);
+            let data = rinzu.bytes.concat(tail, chunk.data);
+            let start = consumeRows(table, data, chunk.eof);
+            if chunk.eof {
+                break;
+            }
+            let end = rinzu.bytes.length(data);
+            if end - start > maxRowBytes {
+                throw InvalidRow(message: "row exceeds the 1BRC size limit");
+            }
+            tail = rinzu.bytes.concat(padding, present(rinzu.bytes.slice(data, start, end)));
+        }
+    }
+    finally {
+        let closed = await rinzu.io.close(file);
+    }
+    return table.stations;
+}
+
+fn utf16Order(byte: CUInt8) -> CUInt8 {
+    // Java sorts supplementary characters before U+E000 through U+FFFF.
+    // On valid UTF-8, moving those two lead bytes after 0xF4 has the same effect.
+    if byte == 0xee || byte == 0xef {
+        return byte + 7;
+    }
+    return byte;
+}
+
+fn before(left: ByteArray, right: ByteArray) -> Bool {
+    let leftLength = rinzu.bytes.length(left);
+    let rightLength = rinzu.bytes.length(right);
+    var index = 0;
+    while index < leftLength && index < rightLength {
+        let a = byteAt(left, index);
+        let b = byteAt(right, index);
+        if a != b {
+            return utf16Order(a) < utf16Order(b);
+        }
+        index = index + 1;
+    }
+    return leftLength < rightLength;
+}
+
+fn sorted(keys: List<ByteArray>, first: Int, end: Int) -> List<ByteArray> {
+    if first == end {
+        return [];
+    }
+    if end - first == 1 {
+        return [present(rinzu.list.get(keys, first))];
+    }
+    let middle = first + (end - first) / 2;
+    let left = sorted(keys, first, middle);
+    let right = sorted(keys, middle, end);
+    let leftLength = rinzu.list.length(left);
+    let rightLength = rinzu.list.length(right);
+    var merged: List<ByteArray> = [];
+    var l = 0;
+    var r = 0;
+    while l < leftLength && r < rightLength {
+        let a = present(rinzu.list.get(left, l));
+        let b = present(rinzu.list.get(right, r));
+        if before(a, b) {
+            merged = rinzu.list.append(merged, a);
+            l = l + 1;
+        }
+        else {
+            merged = rinzu.list.append(merged, b);
+            r = r + 1;
+        }
+    }
+    while l < leftLength {
+        merged = rinzu.list.append(merged, present(rinzu.list.get(left, l)));
+        l = l + 1;
+    }
+    while r < rightLength {
+        merged = rinzu.list.append(merged, present(rinzu.list.get(right, r)));
+        r = r + 1;
+    }
+    return merged;
+}
+
+fn roundedMean(sum: Int, count: Int) -> Int {
+    let quotient = sum / count;
+    let remainder = sum % count;
+    let half = count / 2;
+    if remainder >= count - half {
+        return quotient + 1;
+    }
+    if remainder < -half {
+        return quotient - 1;
+    }
+    return quotient;
+}
+
+fn decimal(value: Int) -> String {
+    if value < 0 {
+        let magnitude = -value;
+        return f"-{magnitude / 10}.{magnitude % 10}";
+    }
+    return f"{value / 10}.{value % 10}";
+}
+
+fn show(stations: Map<ByteArray, Statistics>) {
+    let keys = rinzu.map.keys(stations);
+    let ordered = sorted(keys, 0, rinzu.list.length(keys));
+    rinzu.stdio.write("{");
+    var first = true;
+    for key in ordered {
+        if !first {
+            rinzu.stdio.write(", ");
+        }
+        first = false;
+        let stats = present(rinzu.map.get(stations, key));
+        let minimum = decimal(stats.minimum);
+        let mean = decimal(roundedMean(stats.sum, stats.count));
+        let maximum = decimal(stats.maximum);
+        rinzu.stdio.write(f"{stats.name}={minimum}/{mean}/{maximum}");
+    }
+    rinzu.stdio.writeLine("}");
+}
+
+async fn main() {
+    try {
+        let args = rinzu.process.arguments();
+        if rinzu.list.length(args) != 1 {
+            panic("usage: one-billion-rows measurements.txt");
+        }
+        show(await readMeasurements(present(rinzu.list.get(args, 0))));
+    }
+    catch problems {
+        panic(f"1BRC failed: {problems}");
+    }
+}
