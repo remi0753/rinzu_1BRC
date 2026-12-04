@@ -8,25 +8,27 @@ tenths, with halfway means rounded toward positive infinity.
 
 ## Requirements
 
-- macOS or Linux with a supported Rinzu native toolchain.
+- Apple Silicon macOS or x86-64 Linux with glibc and the native build tools
+  required by Rinzu. [Rinzu installation guide](https://github.com/remi0753/rinzu/blob/v0.6.1/docs/getting-started/installation.md)
 - Python 3.10 or newer, Go, and the Dart SDK.
-- A Rinzu development build with `rinzu.bytes.readInt64LE` in the standard SDK.
-  This API requires a checkout newer than the published Rinzu 0.6.0 source.
-  [Rinzu source](https://github.com/remi0753/rinzu)
+- Rinzu 0.6.1 or later.
 
-To build the CLI, run `cargo build --locked -p rinzu-driver --bin rinzu` in a
-compatible Rinzu source checkout. This produces `target/debug/rinzu`.
+Download the toolchain archive and its checksum for your host. Verify the
+archive, extract the full bundle, and add its `bin/` directory to `PATH`. Use
+`rinzu doctor` to check the installation. [Rinzu 0.6.1 release](https://github.com/remi0753/rinzu/releases/tag/v0.6.1) ·
+[Checksum and bundle instructions](https://github.com/remi0753/rinzu/blob/v0.6.1/docs/tooling/distribution.md#export-the-toolchain)
 
 ## Run the comparison
 
-From this repository, point `RINZU` at the CLI or use `--rinzu /path/to/rinzu`.
+From this repository, run the following with `rinzu` on `PATH`.
 
 ```sh
-export RINZU=/path/to/rinzu/target/debug/rinzu
 python3 run.py --check-only
 python3 run.py --rows 10000000
 python3 run.py --rows 1000000000 --runs 1
 ```
+
+To select a different installed CLI, set `RINZU` or pass `--rinzu /path/to/rinzu`.
 
 The generator uses a fixed seed and 413 synthetic stations. Allow about 19 GB
 of free temporary space for one billion rows. To use an existing dataset, pass
@@ -43,8 +45,9 @@ and the highest peak RSS. Generated files and tool caches are temporary.
 
 ## Reference run
 
-Apple M1 (arm64), synthetic input, Rinzu development commit `c7c2272f`,
-Go 1.27.4, and Dart 3.13.2. Times are medians.
+Apple M1 (arm64), synthetic input, Rinzu commit `c7c2272f`, Go 1.27.4, and
+Dart 3.13.2. Times are medians.
+[Rinzu revision used for this run](https://github.com/remi0753/rinzu/commit/c7c2272ff5af98ef7bfe3fc29328d540eed7dd54)
 
 | Implementation | 10 million rows (7 runs) | 100 million rows (3 runs) | Peak RSS at 100 million rows |
 | -------------- | -----------------------: | ------------------------: | ---------------------------: |
