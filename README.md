@@ -24,7 +24,8 @@ From this repository, run the following with `rinzu` on `PATH`.
 
 ```sh
 python3 run.py --check-only
-python3 run.py --rows 10000000
+python3 run.py --rows 10000000 --runs 7
+python3 run.py --rows 100000000 --runs 3
 python3 run.py --rows 1000000000 --runs 1
 ```
 
@@ -45,15 +46,20 @@ and the highest peak RSS. Generated files and tool caches are temporary.
 
 ## Reference run
 
-Apple M1 (arm64), synthetic input, Rinzu commit `c7c2272f`, Go 1.27.4, and
-Dart 3.13.2. Times are medians.
-[Rinzu revision used for this run](https://github.com/remi0753/rinzu/commit/c7c2272ff5af98ef7bfe3fc29328d540eed7dd54)
+The host was an Apple M1 Mac (arm64) with 16 GB RAM and macOS 27.2.1. The
+benchmarks used the built-in synthetic data, the official Rinzu v0.6.1
+toolchain, Go 1.27.4, and Dart 3.13.2. All three implementations produced
+identical aggregation output on every timed run.
 
-| Implementation | 10 million rows (7 runs) | 100 million rows (3 runs) | Peak RSS at 100 million rows |
-| -------------- | -----------------------: | ------------------------: | ---------------------------: |
-| Rinzu          |                  0.797 s |                   7.913 s |                      8.0 MiB |
-| Go             |                  0.476 s |                   4.759 s |                      4.1 MiB |
-| Dart           |                  1.118 s |                  11.041 s |                     14.9 MiB |
+Each result shows median wall time and the highest peak RSS across the listed
+runs. The one-billion-row file exceeded the host's RAM. That measurement used
+one timed run per language in Rinzu, Go, and Dart order.
+
+| Rows        | Input size (bytes) | Runs per language |              Rinzu |                 Go |                 Dart |
+| ----------- | -----------------: | ----------------: | -----------------: | -----------------: | -------------------: |
+| 10 million  |        182,851,774 |                 7 |  0.801 s / 8.0 MiB |  0.467 s / 4.1 MiB |   1.101 s / 14.9 MiB |
+| 100 million |      1,828,419,075 |                 3 |  7.905 s / 8.3 MiB |  4.592 s / 4.1 MiB |  10.901 s / 14.9 MiB |
+| 1 billion   |     18,284,000,898 |                 1 | 81.753 s / 7.2 MiB | 47.739 s / 4.1 MiB | 110.787 s / 14.9 MiB |
 
 ## License
 
